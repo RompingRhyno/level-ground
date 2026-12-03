@@ -27,7 +27,9 @@ export type Mutation =
   | { kind: "folders:reordered" }
   | { kind: "page:saved"; slug: string }
   | { kind: "page:deleted"; slug: string }
-  | { kind: "tag:changed" };
+  | { kind: "pages:reordered" }
+  | { kind: "tag:changed"; folderSlugs?: string[] }
+  | { kind: "service:changed"; pageSlug: string };
 
 /** Route for a page slug. `home` renders at `/`, never `/home`. */
 export function pathForSlug(slug: string): string {
@@ -120,27 +122,43 @@ export async function revalidationPlan(mutation: Mutation): Promise<Revalidation
   switch (mutation.kind) {
     case "asset:created":
     case "asset:reordered": {
-      // New/removed images can change folder covers and dynamic gallery contents.
+      // New/removed images change folder covers and dynamic gallery contents. Both are cached under
+      // `folders` (getFolderCovers / getTagsByFolderSlugs) as well as baked into rendered pages.
       const dynamicPages = await pagesWithDynamicGalleries();
-      return merge(planForCollectionPages(dynamicPages), collections());
+      return merge({ tags: ["folders"], paths: [] }, planForCollectionPages(dynamicPages), collections());
     }
 
     case "asset:updated": {
+      // A move changes the object key, and therefore publicUrl — covers and every dynamic gallery
+      // that can include the asset change with it.
+      const folders = { tags: ["folders"], paths: [] };
       if (mutation.folderChanged) {
         const dynamicPages = await pagesWithDynamicGalleries();
-        return merge(planForCollectionPages(dynamicPages), collections());
+        return merge(folders, planForCollectionPages(dynamicPages), collections());
       }
-      // Rename / alt only: revalidate exactly the pages that display this asset.
+      // Rename / alt only: the pages that display this asset, plus every dynamic gallery (those
+      // write no MediaUsage rows by design, so the table alone cannot be the whole plan) and the
+      // folder covers, whose URL just changed.
       const rows = await prisma.mediaUsage.findMany({
         where: { assetId: mutation.assetId },
         select: { pageSlug: true },
       });
-      return planForCollectionPages(rows.map((r) => r.pageSlug));
+      const dynamicPages = await pagesWithDynamicGalleries();
+      return merge(
+        folders,
+        planForCollectionPages(rows.map((r) => r.pageSlug)),
+        planForCollectionPages(dynamicPages),
+      );
     }
 
     case "asset:deleted": {
       const dynamicPages = await pagesWithDynamicGalleries();
-      return merge(planForCollectionPages(mutation.pageSlugs), planForCollectionPages(dynamicPages), collections());
+      return merge(
+        { tags: ["folders"], paths: [] },
+        planForCollectionPages(mutation.pageSlugs),
+        planForCollectionPages(dynamicPages),
+        collections(),
+      );
     }
 
     case "folder:created":
@@ -172,24 +190,125 @@ export async function revalidationPlan(mutation: Mutation): Promise<Revalidation
       );
     }
 
-    case "tag:changed":
-      return merge({ tags: ["tags"], paths: [] }, collections());
+    case "tag:changed": {
+      // Renaming or deleting a tag rewrites Folder.tags, and the folder→tag membership is cached
+      // under `folders` alongside the folder list itself. The folders whose alts were regenerated
+      // keep their rendered detail pages until their own paths are purged.
+      const folderSlugs = mutation.folderSlugs ?? [];
+      return merge(
+        {
+          tags: ["tags", "folders", ...folderSlugs.map((slug) => `folder:${slug}`)],
+          paths: [
+            "/sitemap.xml",
+            ...(folderSlugs.length ? await detailPathsForFolders(folderSlugs) : []),
+          ],
+        },
+        collections(),
+      );
+    }
+
+    case "service:changed": {
+      // Creating a service writes the Service row and appends a gallery section to its group page;
+      // the service vocabulary also renders as the first-level filter on the collection index.
+      return merge(
+        {
+          tags: ["global:services", "global:pages", `page:${mutation.pageSlug}`],
+          paths: [pathForSlug(mutation.pageSlug), "/sitemap.xml"],
+        },
+        collections(),
+      );
+    }
+
+    case "pages:reordered":
+      // The nav is rendered by the layout on every route, so a reorder has to flush the layout.
+      return { tags: ["global:nav", "global:pages"], paths: ["/"], layout: true };
 
     default:
       return { tags: [], paths: [] };
   }
 }
 
-/** Execute a plan. Logs one line so prod behaviour is verifiable from the logs. */
+/**
+ * Every tag and path the public caches are keyed by, for a manual purge.
+ *
+ * Use after a write the deployment could not invalidate: a local dev session, a `scripts/*.ts` run,
+ * psql, a point-in-time restore, or a build that read a warm data-cache entry. `layout: true` flushes
+ * every rendered route; the tags flush the data cache, which a layout purge alone does not reach, and
+ * `/sitemap.xml` is a metadata route outside the layout tree.
+ */
+export async function fullRevalidationPlan(): Promise<RevalidationPlan> {
+  const [pages, folders] = await Promise.all([
+    prisma.page.findMany({ select: { slug: true } }),
+    prisma.folder.findMany({ select: { slug: true } }),
+  ]);
+
+  const tags = [
+    "folders",
+    "tags",
+    "global:nav",
+    "global:pages",
+    "global:footer",
+    "global:services",
+    ...pages.map((page) => `page:${page.slug}`),
+    ...folders.map((folder) => `folder:${folder.slug}`),
+  ];
+
+  const paths = [
+    "/",
+    "/sitemap.xml",
+    ...pages.filter((page) => page.slug !== "home").map((page) => pathForSlug(page.slug)),
+    ...(await detailPathsForFolders(folders.map((folder) => folder.slug))),
+  ];
+
+  return {
+    tags: [...new Set(tags)],
+    paths: [...new Set(paths)],
+    layout: true,
+  };
+}
+
+/** Run one invalidation call, retrying once; returns the failure label or null. */
+function attempt(label: string, run: () => void): string | null {
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      run();
+      return null;
+    } catch (err) {
+      if (tries === 0) continue;
+      console.error(`[revalidate] FAILED ${label}`, err instanceof Error ? err.message : err);
+    }
+  }
+  return label;
+}
+
+/**
+ * Execute a plan. Logs one line so prod behaviour is verifiable from the logs.
+ *
+ * Failures are collected rather than thrown: every mutation route has already committed by the time
+ * this runs, so throwing would turn a stale cache into a 500 for a write that succeeded. The failed
+ * labels are logged and returned, which is what makes a missed purge visible instead of silent.
+ */
 export function applyRevalidationPlan(
   plan: RevalidationPlan,
   label?: string,
-): RevalidationPlan {
-  for (const tag of plan.tags) revalidateTag(tag, {});
-  if (plan.layout) revalidatePath("/", "layout");
-  for (const path of plan.paths) revalidatePath(path);
-  if (label) console.info(`[revalidate] ${label}`, JSON.stringify(plan));
-  return plan;
+): RevalidationPlan & { failures: string[] } {
+  const failures: string[] = [];
+
+  for (const tag of plan.tags) {
+    const failed = attempt(`tag:${tag}`, () => revalidateTag(tag, {}));
+    if (failed) failures.push(failed);
+  }
+  if (plan.layout) {
+    const failed = attempt("layout:/", () => revalidatePath("/", "layout"));
+    if (failed) failures.push(failed);
+  }
+  for (const path of plan.paths) {
+    const failed = attempt(`path:${path}`, () => revalidatePath(path));
+    if (failed) failures.push(failed);
+  }
+
+  if (label) console.info(`[revalidate] ${label}`, JSON.stringify({ ...plan, failures }));
+  return { ...plan, failures };
 }
 
 /** Convenience: plan + apply in one call. */

@@ -121,7 +121,7 @@ async function main() {
   // be correct without. The non-empty check is the guard that caught nothing for months — a mutation
   // kind whose plan silently returns `{ tags: [], paths: [] }` looks fine in every log line.
   console.log('revalidation plan')
-  const { revalidationPlan } = await import('../src/lib/revalidate.ts')
+  const { revalidationPlan, fullRevalidationPlan } = await import('../src/lib/revalidate.ts')
 
   const folderCreated = await revalidationPlan({ kind: 'folder:created' })
   check(
@@ -169,6 +169,66 @@ async function main() {
 
   const tagChanged = await revalidationPlan({ kind: 'tag:changed' })
   check('tag:changed busts the tag list', tagChanged.tags.includes('tags'), true)
+  check(
+    'tag:changed busts the folder cache too (membership lives on Folder.tags)',
+    tagChanged.tags.includes('folders'),
+    true,
+  )
+
+  // The folder cache holds covers and the folder→tag membership, so every asset mutation must flush
+  // it: a rename changes publicUrl, and a cover is just the first asset's URL.
+  const assetMutations: Parameters<typeof revalidationPlan>[0][] = [
+    { kind: 'asset:created' },
+    { kind: 'asset:reordered', folder: 'some-folder' },
+    { kind: 'asset:updated', assetId: 'asset-id', folderChanged: false },
+    { kind: 'asset:updated', assetId: 'asset-id', folderChanged: true },
+    { kind: 'asset:deleted', pageSlugs: ['home'] },
+  ]
+  for (const mutation of assetMutations) {
+    const plan = await revalidationPlan(mutation)
+    check(
+      `${mutation.kind}${'folderChanged' in mutation ? ` (folderChanged=${mutation.folderChanged})` : ''} busts the folder cache`,
+      plan.tags.includes('folders'),
+      true,
+    )
+  }
+
+  const full = await fullRevalidationPlan()
+  check('full purge flushes the layout', full.layout, true)
+  check(
+    'full purge names every shared tag',
+    ['folders', 'tags', 'global:nav', 'global:pages', 'global:footer', 'global:services'].filter(
+      (tag) => !full.tags.includes(tag),
+    ),
+    [],
+  )
+  check('full purge covers the sitemap', full.paths.includes('/sitemap.xml'), true)
+
+  const pagesReordered = await revalidationPlan({ kind: 'pages:reordered' })
+  check('pages:reordered flushes the layout (the nav renders everywhere)', pagesReordered.layout, true)
+
+  const serviceChanged = await revalidationPlan({
+    kind: 'service:changed',
+    pageSlug: 'landscape-design-installation',
+  })
+  check(
+    'service:changed busts the vocabulary and the group page',
+    [
+      serviceChanged.tags.includes('global:services'),
+      serviceChanged.paths.includes('/landscape-design-installation'),
+    ],
+    [true, true],
+  )
+
+  const tagWithFolders = await revalidationPlan({ kind: 'tag:changed', folderSlugs: ['west-10th'] })
+  check(
+    'tag:changed purges the folders whose alts changed',
+    [
+      tagWithFolders.tags.includes('folder:west-10th'),
+      tagWithFolders.paths.includes('/projects/west-10th'),
+    ],
+    [true, true],
+  )
 
   const mustInvalidateSomething: Parameters<typeof revalidationPlan>[0][] = [
     { kind: 'asset:created' },
@@ -178,7 +238,9 @@ async function main() {
     { kind: 'folders:reordered' },
     { kind: 'page:saved', slug: 'home' },
     { kind: 'page:deleted', slug: 'home' },
+    { kind: 'pages:reordered' },
     { kind: 'tag:changed' },
+    { kind: 'service:changed', pageSlug: 'landscape-design-installation' },
   ]
   for (const mutation of mustInvalidateSomething) {
     const plan = await revalidationPlan(mutation as Parameters<typeof revalidationPlan>[0])

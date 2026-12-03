@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { revalidateTag, revalidatePath } from "next/cache";
 import { getPages, upsertPage, reorderPages, ensureCollectionTemplates } from "@/lib/pages";
 import { reconcileMediaUsage } from "@/lib/media-refs";
-import { revalidateFor } from "@/lib/revalidate";
+import { revalidateFor, applyRevalidationPlan, pathForSlug } from "@/lib/revalidate";
 import { requireSession, unauthorized } from "@/lib/api-auth";
 
 export async function GET() {
@@ -28,8 +27,7 @@ export async function POST(request: Request) {
     await reconcileMediaUsage(saved.slug, saved.sections);
     const newTemplates = await ensureCollectionTemplates(saved.sections);
     for (const s of newTemplates) {
-      revalidateTag(`page:${s}`, {});
-      revalidatePath(`/${s}`);
+      applyRevalidationPlan({ tags: [`page:${s}`], paths: [pathForSlug(s)] }, `template:${s}`);
     }
 
     // Page save invalidates the page itself, the nav, the collection-page set, the home route.
@@ -51,9 +49,8 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "missing slugs array" }, { status: 400 });
     }
     await reorderPages(body.slugs as string[]);
-    revalidateTag("global:nav", {});
-    revalidateTag("global:pages", {});
-    revalidatePath("/");
+    // The nav renders in the layout on every route, so a reorder flushes the layout.
+    await revalidateFor({ kind: "pages:reordered" }, `pages:reorder:${body.slugs.length}`);
     return NextResponse.json({ ok: true });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || String(err) }, { status: 500 });

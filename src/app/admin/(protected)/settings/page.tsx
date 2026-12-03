@@ -11,6 +11,7 @@ import {
 import { compare, hash } from "bcryptjs";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { applyRevalidationPlan, fullRevalidationPlan } from "@/lib/revalidate";
 
 interface PageProps {
   searchParams: Promise<{ [key: string]: string | undefined }>;
@@ -106,6 +107,18 @@ export default async function SettingsPage({ searchParams }: PageProps) {
     redirect("/admin/settings?emailSuccess=1");
   }
 
+  // ── Purge caches ──────────────────────────────────────────────────────────
+  // Same plan the API route uses; the button exists for the case where the cache went stale without
+  // a mutation route running (local dev edit, tsx script, psql, restore).
+  async function purgeCaches() {
+    "use server";
+    const current = await getSession();
+    if (!current) redirect("/admin/login");
+
+    const applied = applyRevalidationPlan(await fullRevalidationPlan(), "admin:purge");
+    redirect(applied.failures.length ? "/admin/settings?purgeError=1" : "/admin/settings?purged=1");
+  }
+
   return (
     <div className="max-w-lg mx-auto flex flex-col gap-8">
       <h2 className="text-xl font-semibold" style={{ color: "var(--color-text-heading)" }}>
@@ -168,6 +181,36 @@ export default async function SettingsPage({ searchParams }: PageProps) {
             style={{ backgroundColor: "var(--color-brand-logo)", color: "var(--color-text-inverse)" }}
           >
             Request email change
+          </button>
+        </form>
+      </section>
+
+      {/* ── Purge caches ── */}
+      <section
+        className="rounded-xl p-6"
+        style={{ backgroundColor: "var(--color-bg-secondary)" }}
+      >
+        <h3 className="font-semibold mb-1" style={{ color: "var(--color-text-heading)" }}>
+          Site cache
+        </h3>
+        <p className="text-xs mb-4" style={{ color: "var(--color-text-primary)" }}>
+          Edits purge their own pages. Use this after a database change made outside the admin.
+        </p>
+        {params.purged && (
+          <p className="text-sm text-green-600 mb-3">Caches purged.</p>
+        )}
+        {params.purgeError && (
+          <p className="text-sm text-red-600 mb-3">
+            Some caches did not purge — the failure is in the server log.
+          </p>
+        )}
+        <form action={purgeCaches}>
+          <button
+            type="submit"
+            className="rounded-md px-4 py-2 text-sm font-medium transition-opacity hover:opacity-80"
+            style={{ backgroundColor: "var(--color-brand-logo)", color: "var(--color-text-inverse)" }}
+          >
+            Purge caches
           </button>
         </form>
       </section>

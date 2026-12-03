@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { revalidateTag } from "next/cache";
 import prisma from "@/lib/prisma";
 import { revalidateFor } from "@/lib/revalidate";
 import { regenerateAltsForTags, regenerateFolderAlts } from "@/lib/alt-db";
@@ -46,11 +45,17 @@ export async function PATCH(request: NextRequest) {
     });
 
     // A tag's name is part of every alt text that names it; refresh those folders' photos.
+    const carrying = await prisma.folder.findMany({
+      where: { tags: { has: updated.slug } },
+      select: { slug: true },
+    });
     await regenerateAltsForTags([updated.slug]);
 
-    revalidateTag("tags", {});
-    // Tag names are rendered on folder cards and project pages.
-    await revalidateFor({ kind: "tag:changed" }, `tag:update:${updated.slug}`);
+    // Tag names are rendered on folder cards, project pages and the filter's cover chips.
+    await revalidateFor(
+      { kind: "tag:changed", folderSlugs: carrying.map((f) => f.slug) },
+      `tag:update:${updated.slug}`,
+    );
 
     return NextResponse.json(updated);
   } catch (err: any) {
@@ -109,7 +114,7 @@ export async function POST(request: Request) {
       },
     });
 
-    revalidateTag("tags", {});
+    await revalidateFor({ kind: "tag:changed" }, `tag:create:${tag.slug}`);
     return NextResponse.json(tag);
   } catch (err: any) {
     return NextResponse.json({ error: err.message || String(err) }, { status: 500 });
@@ -149,7 +154,10 @@ export async function DELETE(request: NextRequest) {
       await regenerateFolderAlts(folder.slug);
     }
 
-    revalidateTag("tags", {});
+    await revalidateFor(
+      { kind: "tag:changed", folderSlugs: affectedFolders.map((f) => f.slug) },
+      `tag:delete:${tag.slug}`,
+    );
     return NextResponse.json({ success: true });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || String(err) }, { status: 500 });

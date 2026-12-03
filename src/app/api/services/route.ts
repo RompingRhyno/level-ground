@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { revalidateTag } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requireSession, unauthorized } from "@/lib/api-auth";
+import { revalidateFor } from "@/lib/revalidate";
 import { slugifyServiceName } from "@/lib/services-db";
 import { getServiceLinkMap } from "@/lib/service-links";
 import type { ServiceGroup } from "@/lib/services";
@@ -60,10 +60,10 @@ export async function POST(request: NextRequest) {
         },
       ];
       await prisma.page.update({ where: { slug: pageSlug }, data: { sections: sections as any } });
-      revalidateTag(`page:${pageSlug}`, {});
     }
 
-    revalidateTag("global:services", {});
+    // Service row + a new section on the group page + the collection index's first-level filter.
+    await revalidateFor({ kind: "service:changed", pageSlug }, `service:create:${created.slug}`);
     return NextResponse.json({ slug: created.slug, name: created.name, group: created.group });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || String(err) }, { status: 500 });

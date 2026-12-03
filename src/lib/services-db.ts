@@ -5,10 +5,9 @@
  */
 
 import { unstable_cache } from "next/cache";
+import { CACHE_REVALIDATE } from "./cache";
 import { prisma } from "@/lib/prisma";
 import { SERVICES, type Service, type ServiceGroup } from "@/lib/services";
-
-const SERVICES_CACHE_SECONDS = 300;
 
 /** The live service list, cached; falls back to the static seed if the table is empty. */
 export const getServices = unstable_cache(
@@ -30,7 +29,7 @@ export const getServices = unstable_cache(
     }
   },
   ["services-list"],
-  { tags: ["global:services"], revalidate: SERVICES_CACHE_SECONDS }
+  { tags: ["global:services"], revalidate: CACHE_REVALIDATE }
 );
 
 /** Name lookup over the live list. */

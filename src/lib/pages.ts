@@ -1,6 +1,6 @@
 import type { PageConfig } from "@/types/sections";
 import { unstable_cache } from "next/cache";
-import { CACHE_REVALIDATE_SECONDS } from "./cache";
+import { CACHE_REVALIDATE } from "./cache";
 import { prisma } from "./prisma";
 
 /**
@@ -36,7 +36,7 @@ export function getNavPages(): Promise<Pick<PageConfig, "slug" | "label" | "navP
       return dbPages as Pick<PageConfig, "slug" | "label" | "navPill">[];
     },
     ["nav-pages"],
-    { tags: ["global:nav"], revalidate: CACHE_REVALIDATE_SECONDS }
+    { tags: ["global:nav"], revalidate: CACHE_REVALIDATE }
   )();
 }
 
@@ -48,7 +48,7 @@ export function getPageBySlug(slug: string): Promise<PageConfig | null> {
       return mapDbPageToConfig(dbPage);
     },
     [`page-${slug}`],
-    { tags: [`page:${slug}`], revalidate: CACHE_REVALIDATE_SECONDS }
+    { tags: [`page:${slug}`], revalidate: CACHE_REVALIDATE }
   )();
 }
 
@@ -67,7 +67,7 @@ export function getFooterConfig(): Promise<PageConfig | null> {
       return mapDbPageToConfig(dbPage);
     },
     ["footer-page"],
-    { tags: ["global:footer", `page:${FOOTER_PAGE_SLUG}`], revalidate: CACHE_REVALIDATE_SECONDS }
+    { tags: ["global:footer", `page:${FOOTER_PAGE_SLUG}`], revalidate: CACHE_REVALIDATE }
   )();
 }
 
@@ -121,7 +121,7 @@ export function getPrimaryCollectionRouteBase(): Promise<string | null> {
       return null;
     },
     ["primary-collection-route-base"],
-    { tags: ["global:pages"], revalidate: CACHE_REVALIDATE_SECONDS }
+    { tags: ["global:pages"], revalidate: CACHE_REVALIDATE }
   )();
 }
 

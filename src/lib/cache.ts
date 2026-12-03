@@ -1,15 +1,17 @@
 /**
- * Backstop window for the cached public reads (`unstable_cache` in folders/tags/pages).
+ * Lifetime for the cached public reads (`unstable_cache` in folders/tags/pages/services-db).
  *
- * Freshness normally comes from tag invalidation — every mutation route builds a plan with
- * `revalidationPlan()` and applies it, so a hidden folder, renamed slug or edited page is picked up
- * immediately. Tags do nothing for a `next build` though: a build cannot invalidate anything, so a
- * prerender that finds a warm data-cache entry will bake it into the HTML. That is not theoretical —
- * `getVisibleFolders()` kept serving a pre-hide list (and `getFolderBySlug()` a stale `hidden: false`
- * row) into production builds until the entry happened to be replaced.
+ * Deliberately **off**: freshness comes from cache tags, not from a clock. Every mutation route
+ * builds a `revalidationPlan()` and applies it, so an edit through the deployed admin reaches the
+ * public site on the next request. The 300 s window that used to live here existed only as a
+ * backstop for writes the deployment cannot see — a local dev session, a `scripts/*.ts` run, psql,
+ * a point-in-time restore — and for a `next build` that finds a warm entry and bakes it into the
+ * HTML. It cost real money: every re-render opens a Postgres connection, and Neon bills the compute
+ * for five minutes after the last connection closes, so a 300 s window kept the database awake for
+ * roughly half of every day (docs/caching-strategy.md has the arithmetic).
  *
- * A finite window bounds it: once the entry is older than this, the next render re-queries the
- * database. Keep it short enough that a wrong folder list cannot survive a coffee break, long enough
- * that a low-traffic site is not re-querying on every request. Values are cheap to change.
+ * Out-of-band writes are now purged explicitly: `POST /api/revalidate`, `node scripts/revalidate.mjs`,
+ * or Admin → Settings → Purge caches. A number is still accepted if a self-healing backstop is ever
+ * wanted; every wake costs 0.021 CU-hrs, and the tag plans are asserted in check-media-lib.ts.
  */
-export const CACHE_REVALIDATE_SECONDS = 300;
+export const CACHE_REVALIDATE: number | false = false;
