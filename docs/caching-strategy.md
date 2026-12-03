@@ -33,40 +33,30 @@ re-renders and re-queries; a *miss without a purge* does not happen on a timer.
 |---|---|---|
 | `global:nav` | `getNavPages` | page save/delete, page reorder |
 | `global:footer` | `getFooterConfig` | footer page save (layout-wide) |
-| `global:pages` | `getPrimaryCollectionRouteBase` | page save/delete, page reorder, service creation |
+| `global:pages` | `getPrimaryCollectionRouteBase`, `getRoutablePageSlugs`, `getCollectionRouteBases`, `getCollectionIndexPageSlug`, `getCollectionRouteConfig` | page save/delete, page reorder, service creation |
 | `page:<slug>` | `getPageBySlug`, footer, templates | page save/delete, service creation (its group page) |
-| `folders` | `getVisibleFolders`, `getFolders` | folder create/update/delete/reorder, **every asset mutation**, tag change |
+| `folders` | `getVisibleFolders`, `getFolders`, `getFolderCovers`, `getTagsByFolderSlugs`, `getGalleryData`, `getCollectionItemData`, `getVideoMeta` | folder create/update/delete/reorder, **every asset mutation**, tag change |
 | `folder:<slug>` | `getFolderBySlug` | folder update/delete, tag change affecting that folder |
 | `tags` | `getTags` | tag create/rename/delete |
 | `global:services` | `getServices` | service creation |
 
-`folders` is intentionally broad: folder covers and the folder→tag arrays that drive the `/projects`
-filter are derived from asset rows and `Folder.tags`, so any asset write or tag write can change them.
+`folders` is intentionally broad: folder covers, the folder→tag membership behind the `/projects`
+filter, a gallery's assets and a project page's assets are all derived from the same rows, so any
+asset write or tag write can change any of them. That is what lets a warm render execute no query.
 
-Layout-wide purges (`revalidatePath("/", "layout")`) are used where the change is visible on every
-route: footer save, page reorder, and the manual full purge.
+## Reads that still query
 
-## Render-time reads (not cached)
+Only two public reads now bypass the data cache:
 
-These run on every render of the page that needs them. With no timer that is fine for steady state —
-renders only happen after a purge — but it means a render is never query-free:
+- `src/app/sitemap.ts` — raw Prisma, but the route is prerendered and only re-rendered by
+  `revalidatePath("/sitemap.xml")` (page/folder mutations and the manual purge).
+- Unknown paths are rejected against cached slug lists before any lookup: `[slug]` checks
+  `getRoutablePageSlugs()`, and `[slug]/[entitySlug]` checks `getCollectionRouteBases()`. A
+  bot-invented URL therefore 404s without a query and without creating a `page-<slug>` entry.
 
-- `getCollectionRouteConfig()` — whole `Page.sections` scan, **twice** per project detail request
-  (`generateMetadata` + the component).
-- `Gallery.fetchAssets` — static galleries by asset id; dynamic ones by folder or tag.
-- `CollectionItem.tsx`, `Video.tsx` — their own Prisma queries.
-- `getFolderCovers`, `getTagsByFolderSlugs`, `getFirstAssetUrlsByTagSlugs` — covers and the
-  folder→tag membership behind the `/projects` filter.
-- `firstFolderImage()` — the og:image fallback on index pages.
-- `src/app/sitemap.ts` — prerendered, re-rendered when `/sitemap.xml` is purged.
-
-**Staged plan** (not done yet): wrap these in `unstable_cache` too, so a render can execute zero
-queries. That needs three things per read: a tag that every relevant mutation busts (see the map
-above — the asset and tag mutations now bust `folders`), an assertion in `check-media-lib.ts`, and
-`React.cache()` around helpers that are called twice per request (`unstable_cache` does not dedupe
-within a render). Measured entry sizes today: whole `Page.sections` 22 KB, biggest folder's assets
-28 KB, all assets 229 KB — all far under Vercel's 2 MB per-entry limit, but the asset reads should be
-keyed per folder so each read stays a handful of 8 KB units.
+`getPageBySlug`, `getFolderBySlug`, `getCollectionRouteConfig`, `getCollectionItemData` and
+`getGalleryData` are wrapped in React `cache()` as well, so the two calls a detail request makes
+(`generateMetadata` + the component) share one data-cache read.
 
 ## Purging
 

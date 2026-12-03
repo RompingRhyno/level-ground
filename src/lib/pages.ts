@@ -1,4 +1,5 @@
 import type { PageConfig } from "@/types/sections";
+import { cache } from "react";
 import { unstable_cache } from "next/cache";
 import { CACHE_REVALIDATE } from "./cache";
 import { prisma } from "./prisma";
@@ -40,7 +41,14 @@ export function getNavPages(): Promise<Pick<PageConfig, "slug" | "label" | "navP
   )();
 }
 
-export function getPageBySlug(slug: string): Promise<PageConfig | null> {
+/**
+ * The page row for a slug.
+ *
+ * `cache()` memoises per request: `generateMetadata` and the page component both ask for the same
+ * slug, and `unstable_cache` is not deduplicated within a render (unlike `fetch`), so without it a
+ * detail render pays two data-cache reads.
+ */
+export const getPageBySlug = cache((slug: string): Promise<PageConfig | null> => {
   return unstable_cache(
     async () => {
       const dbPage = await prisma.page.findUnique({ where: { slug } });
@@ -50,7 +58,7 @@ export function getPageBySlug(slug: string): Promise<PageConfig | null> {
     [`page-${slug}`],
     { tags: [`page:${slug}`], revalidate: CACHE_REVALIDATE }
   )();
-}
+});
 
 /** The footer's Page row: edited like a page, never a route, nav entry or sitemap URL. */
 export const FOOTER_PAGE_SLUG = "footer";
@@ -79,29 +87,107 @@ export async function reorderPages(slugs: string[]): Promise<void> {
 }
 
 /**
- * Finds the collection-index config whose routeBase matches the given slug
- * segment (e.g. "projects" matches routeBase "/projects" or "projects").
- * Returns the source and detailTemplateSlug needed to render the detail page.
+ * Finds the collection-index config whose routeBase matches the given slug segment (e.g. "projects"
+ * matches routeBase "/projects" or "projects"). Returns the source and detailTemplateSlug needed to
+ * render the page.
+ *
+ * Cached under `global:pages` (any page save can add or change a collection-index section) and
+ * memoised per request: `generateMetadata` and the component both call it for the same segment, and
+ * the scan reads every page's sections.
  */
-export async function getCollectionRouteConfig(
-  collectionSlug: string
-): Promise<{ source: "folders" | "tags"; detailTemplateSlug: string } | null> {
-  const pages = await prisma.page.findMany({ select: { sections: true } });
-  for (const page of pages) {
-    const sections = page.sections as any[];
-    for (const section of sections) {
-      if (section.type === "collection-index" && section.detailTemplateSlug && (section.mode ?? "primary") === "primary") {
-        const routeBase = (section.routeBase as string ?? "").replace(/^\//, "");
-        if (routeBase === collectionSlug) {
-          return {
-            source: section.source ?? "folders",
-            detailTemplateSlug: section.detailTemplateSlug,
-          };
+export const getCollectionRouteConfig = cache(
+  (collectionSlug: string): Promise<{ source: "folders" | "tags"; detailTemplateSlug: string } | null> => {
+    return unstable_cache(
+      async () => {
+        const pages = await prisma.page.findMany({ select: { sections: true } });
+        for (const page of pages) {
+          const sections = page.sections as any[];
+          for (const section of sections) {
+            if (section.type === "collection-index" && section.detailTemplateSlug && (section.mode ?? "primary") === "primary") {
+              const routeBase = (section.routeBase as string ?? "").replace(/^\//, "");
+              if (routeBase === collectionSlug) {
+                return {
+                  source: section.source ?? "folders",
+                  detailTemplateSlug: section.detailTemplateSlug,
+                };
+              }
+            }
+          }
+        }
+        return null;
+      },
+      [`collection-route-${collectionSlug}`],
+      { tags: ["global:pages"], revalidate: CACHE_REVALIDATE }
+    )();
+  }
+);
+
+/**
+ * Slugs the public `[slug]` route may serve — every Page row except the footer (which is a global
+ * block, not a route). Used to 404 unknown slugs before `getPageBySlug` caches a null entry for them;
+ * a page created in the admin appears here because `global:pages` is busted on save.
+ */
+export function getRoutablePageSlugs(): Promise<string[]> {
+  return unstable_cache(
+    async () => {
+      const rows = await prisma.page.findMany({
+        where: { type: { not: "footer" } },
+        select: { slug: true },
+      });
+      return rows.map((row) => row.slug);
+    },
+    ["routable-page-slugs"],
+    { tags: ["global:pages"], revalidate: CACHE_REVALIDATE }
+  )();
+}
+
+/**
+ * The slug of the first page that carries a `collection-index` section (e.g. `projects`) — what the
+ * tag pills link to. Cached under `global:pages`; it only changes when a page's sections do.
+ */
+export function getCollectionIndexPageSlug(): Promise<string | null> {
+  return unstable_cache(
+    async () => {
+      const pages = await prisma.page.findMany({
+        select: { slug: true, sections: true },
+        orderBy: [{ order: "asc" }, { id: "asc" }],
+      });
+      for (const page of pages) {
+        if (((page.sections as any[]) ?? []).some((s) => s?.type === "collection-index")) {
+          return page.slug;
         }
       }
-    }
-  }
-  return null;
+      return null;
+    },
+    ["collection-index-page-slug"],
+    { tags: ["global:pages"], revalidate: CACHE_REVALIDATE }
+  )();
+}
+
+/**
+ * Route bases that have a primary collection-index section (e.g. `projects`). The detail route uses
+ * this to reject an unknown first segment before it asks for that segment's config.
+ */
+export function getCollectionRouteBases(): Promise<{ routeBase: string; source: "folders" | "tags" }[]> {
+  return unstable_cache(
+    async () => {
+      const pages = await prisma.page.findMany({ select: { sections: true } });
+      const found: { routeBase: string; source: "folders" | "tags" }[] = [];
+      for (const page of pages) {
+        for (const section of (page.sections as any[]) ?? []) {
+          if (section?.type === "collection-index" && (section.mode ?? "primary") === "primary") {
+            const routeBase = String(section.routeBase ?? "").replace(/^\/+/, "");
+            if (routeBase && !found.some((f) => f.routeBase === routeBase)) {
+              found.push({ routeBase, source: section.source ?? "folders" });
+            }
+          }
+        }
+      }
+      return found;
+    },
+    ["collection-route-bases"],
+    { tags: ["global:pages"], revalidate: CACHE_REVALIDATE }
+  )();
 }
 
 /** Returns routeBase of the first primary collection-index found across all pages. */

@@ -1,4 +1,5 @@
 import { unstable_cache } from "next/cache";
+import { cache } from "react";
 import { CACHE_REVALIDATE } from "./cache";
 import { prisma } from "./prisma";
 
@@ -45,7 +46,7 @@ export function getVisibleFolders(): Promise<FolderRecord[]> {
   )();
 }
 
-export function getFolderBySlug(slug: string): Promise<FolderRecord | null> {
+export const getFolderBySlug = cache((slug: string): Promise<FolderRecord | null> => {
   return unstable_cache(
     async () => {
       return prisma.folder.findUnique({ where: { slug } });
@@ -53,22 +54,28 @@ export function getFolderBySlug(slug: string): Promise<FolderRecord | null> {
     [`folder-${slug}`],
     { tags: [`folder:${slug}`], revalidate: CACHE_REVALIDATE }
   )();
-}
+});
 
 /** Returns a map of folder slug → the folder's own tags array, sorted. */
-export async function getTagsByFolderSlugs(
+export function getTagsByFolderSlugs(
   slugs: string[]
 ): Promise<Record<string, string[]>> {
-  if (!slugs.length) return {};
+  if (!slugs.length) return Promise.resolve({});
 
-  const folders = await prisma.folder.findMany({
-    where: { slug: { in: slugs } },
-    select: { slug: true, tags: true },
-  });
+  return unstable_cache(
+    async () => {
+      const folders = await prisma.folder.findMany({
+        where: { slug: { in: slugs } },
+        select: { slug: true, tags: true },
+      });
 
-  return Object.fromEntries(
-    folders.map((f) => [f.slug, [...f.tags].sort()])
-  );
+      return Object.fromEntries(
+        folders.map((f) => [f.slug, [...f.tags].sort()])
+      );
+    },
+    ["folder-tags"],
+    { tags: ["folders"], revalidate: CACHE_REVALIDATE }
+  )();
 }
 
 /** Returns folder slugs that have the given tag slug in their tags array. */
@@ -119,28 +126,38 @@ export function pickCover(assets: CoverAsset[]): string | null {
 /**
  * Returns a map of folder slug → cover URL (image, else video poster) for each slug in the list.
  * Slugs with no usable cover are omitted.
+ *
+ * Cached under `folders`: every asset mutation busts that tag (an upload, reorder, rename or delete
+ * changes which asset is first), and every folder mutation does too. Keyed by the slug list, so the
+ * `/projects` index reads one entry instead of every asset row in the library.
  */
-export async function getFolderCovers(slugs: string[]): Promise<Record<string, string>> {
-  if (!slugs.length) return {};
+export function getFolderCovers(slugs: string[]): Promise<Record<string, string>> {
+  if (!slugs.length) return Promise.resolve({});
 
-  const assets = (await prisma.asset.findMany({
-    where: { folder: { in: slugs } },
-    orderBy: [{ orderIndex: "asc" }, { createdAt: "asc" }],
-    select: { folder: true, publicUrl: true, mime: true, meta: true },
-  })) as CoverAsset[];
+  return unstable_cache(
+    async () => {
+      const assets = (await prisma.asset.findMany({
+        where: { folder: { in: slugs } },
+        orderBy: [{ orderIndex: "asc" }, { createdAt: "asc" }],
+        select: { folder: true, publicUrl: true, mime: true, meta: true },
+      })) as CoverAsset[];
 
-  const byFolder: Record<string, CoverAsset[]> = {};
-  for (const asset of assets) {
-    if (!asset.folder) continue;
-    (byFolder[asset.folder] ??= []).push(asset);
-  }
+      const byFolder: Record<string, CoverAsset[]> = {};
+      for (const asset of assets) {
+        if (!asset.folder) continue;
+        (byFolder[asset.folder] ??= []).push(asset);
+      }
 
-  const result: Record<string, string> = {};
-  for (const [slug, list] of Object.entries(byFolder)) {
-    const cover = pickCover(list);
-    if (cover) result[slug] = cover;
-  }
-  return result;
+      const result: Record<string, string> = {};
+      for (const [slug, list] of Object.entries(byFolder)) {
+        const cover = pickCover(list);
+        if (cover) result[slug] = cover;
+      }
+      return result;
+    },
+    ["folder-covers"],
+    { tags: ["folders"], revalidate: CACHE_REVALIDATE }
+  )();
 }
 
 /** Folder cards for the admin grid: cover, asset count, order, visibility. */

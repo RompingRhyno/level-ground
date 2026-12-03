@@ -2,41 +2,50 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import JumpToTop from "@/components/JumpToTop";
 import RenderSections from "@/components/RenderSections";
-import { getCollectionRouteConfig, getPageBySlug, getAllCollectionRoutes } from "@/lib/pages";
+import {
+  getCollectionRouteBases,
+  getCollectionRouteConfig,
+  getPageBySlug,
+  getAllCollectionRoutes,
+} from "@/lib/pages";
 import { getFolderBySlug } from "@/lib/folders";
-import { prisma } from "@/lib/prisma";
+import { getCollectionItemData } from "@/lib/collection-item-data";
 import { buildMetadata, projectDescription, projectSchemaNode, projectTitle } from "@/lib/seo";
 
 type Props = { params: Promise<{ slug: string; entitySlug: string }> };
 
+/**
+ * The collection-index config for a route base, after checking that base exists.
+ *
+ * Rejecting an unknown first segment here keeps `/anything/whatever` from rendering a page and from
+ * leaving a `collection-route-<segment>` cache entry for every path a scanner invents.
+ */
+async function loadRouteConfig(slug: string) {
+  const bases = await getCollectionRouteBases();
+  if (!bases.some((b) => b.routeBase === slug)) return null;
+  return getCollectionRouteConfig(slug);
+}
+
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug, entitySlug } = await params;
-  const routeConfig = await getCollectionRouteConfig(slug);
+  const routeConfig = await loadRouteConfig(slug);
   if (!routeConfig || routeConfig.source !== "folders") return {};
 
   const folder = await getFolderBySlug(entitySlug);
   if (!folder || folder.hidden) return {};
 
-  // Covers (tag names) feed the composed description when the folder has no copy of its own;
-  // before/after markers are not covers.
-  const coverSlugs = folder.tags.filter((t) => t !== "before" && t !== "after");
-  const tagRows = coverSlugs.length
-    ? await prisma.tag.findMany({ where: { slug: { in: coverSlugs } }, select: { slug: true, name: true } })
-    : [];
-  const coverNames = coverSlugs.map((s) => tagRows.find((t) => t.slug === s)?.name ?? s);
+  // The same cached read the page renders from — no separate queries for the cover names or the
+  // og:image, which are that entry's display tags and its first asset.
+  const data = await getCollectionItemData(entitySlug, "folders");
+  if (!data) return {};
 
-  // The project's cover image (its first visible photo) is the og:image, the same rule the index uses.
-  const firstAsset = await prisma.asset.findFirst({
-    where: { folder: entitySlug, publicUrl: { not: null }, hidden: false, mime: { startsWith: "image/" } },
-    orderBy: [{ orderIndex: "asc" }, { createdAt: "asc" }],
-    select: { publicUrl: true },
-  });
+  const coverNames = data.displayTags.map((t) => t.name);
 
   return buildMetadata({
-    title: projectTitle(folder.name),
-    description: projectDescription(folder.name, folder.description ?? null, coverNames),
+    title: projectTitle(data.name),
+    description: projectDescription(data.name, data.description, coverNames),
     path: `/${slug}/${entitySlug}`,
-    image: firstAsset?.publicUrl ?? null,
+    image: data.assets[0]?.publicUrl ?? null,
   });
 }
 
@@ -51,7 +60,7 @@ export const dynamicParams = true;
 export default async function CollectionItemPage({ params }: Props) {
   const { slug, entitySlug } = await params;
 
-  const routeConfig = await getCollectionRouteConfig(slug);
+  const routeConfig = await loadRouteConfig(slug);
   if (!routeConfig) return notFound();
 
   // Folders removed from /projects (hidden) — and renamed slugs — resolve to the 404 page
@@ -63,22 +72,16 @@ export default async function CollectionItemPage({ params }: Props) {
 
     // The project's CreativeWork: its own copy, its cover photo, and the covers (tag names) it
     // demonstrates — the same data its title/description/og:image are built from.
-    const coverSlugs = folder.tags.filter((t) => t !== "before" && t !== "after");
-    const tagRows = coverSlugs.length
-      ? await prisma.tag.findMany({ where: { slug: { in: coverSlugs } }, select: { slug: true, name: true } })
-      : [];
-    const coverNames = coverSlugs.map((s) => tagRows.find((t) => t.slug === s)?.name ?? s);
-    const firstAsset = await prisma.asset.findFirst({
-      where: { folder: entitySlug, publicUrl: { not: null }, hidden: false, mime: { startsWith: "image/" } },
-      orderBy: [{ orderIndex: "asc" }, { createdAt: "asc" }],
-      select: { publicUrl: true },
-    });
+    const data = await getCollectionItemData(entitySlug, "folders");
+    if (!data) return notFound();
+
+    const coverNames = data.displayTags.map((t) => t.name);
 
     projectNode = projectSchemaNode({
       entityPath: `/${slug}/${entitySlug}`,
-      name: folder.name,
-      description: projectDescription(folder.name, folder.description ?? null, coverNames),
-      image: firstAsset?.publicUrl ?? null,
+      name: data.name,
+      description: projectDescription(data.name, data.description, coverNames),
+      image: data.assets[0]?.publicUrl ?? null,
       coverNames,
     });
   }

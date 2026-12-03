@@ -1,30 +1,37 @@
 import type { Metadata } from "next";
 import JumpToTop from "@/components/JumpToTop";
 import RenderSections from "@/components/RenderSections";
-import { getPageBySlug, getAllPageSlugs } from "@/lib/pages";
-import { prisma } from "@/lib/prisma";
+import { getFolderCovers, getVisibleFolders } from "@/lib/folders";
+import { getAllPageSlugs, getPageBySlug, getRoutablePageSlugs } from "@/lib/pages";
 import { buildMetadata, pageDescription, pageOgImage, pageTitle, serviceSchemaNodes } from "@/lib/seo";
 import { notFound } from "next/navigation";
 
+/**
+ * The Page row for a routable slug.
+ *
+ * Unknown slugs are rejected against the cached slug list before `getPageBySlug` runs, so a
+ * bot-invented URL neither queries the database nor leaves a `page-<slug>` cache entry behind.
+ * `generateMetadata` and the component share the check.
+ */
+async function loadPage(slug: string) {
+  const routable = await getRoutablePageSlugs();
+  if (!routable.includes(slug)) return null;
+  return getPageBySlug(slug);
+}
+
 /** The first visible project's cover photo: the og:image for an index page that has no image itself. */
 async function firstFolderImage(): Promise<string | null> {
-  const folder = await prisma.folder.findFirst({
-    where: { hidden: false },
-    orderBy: [{ order: "asc" }, { name: "asc" }],
-    select: { slug: true },
-  });
-  if (!folder) return null;
-  const asset = await prisma.asset.findFirst({
-    where: { folder: folder.slug, publicUrl: { not: null }, hidden: false, mime: { startsWith: "image/" } },
-    orderBy: [{ orderIndex: "asc" }, { createdAt: "asc" }],
-    select: { publicUrl: true },
-  });
-  return asset?.publicUrl ?? null;
+  // Both reads are cached under `folders`, so a warm render costs no query.
+  const folders = await getVisibleFolders();
+  const first = folders[0];
+  if (!first) return null;
+  const covers = await getFolderCovers([first.slug]);
+  return covers[first.slug] ?? null;
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
-  const page = await getPageBySlug(slug);
+  const page = await loadPage(slug);
   if (!page || page.type === "footer") return {};
   const ownImage = pageOgImage(page.sections);
   const isIndex = page.sections.some((s) => s.type === "collection-index");
@@ -48,7 +55,7 @@ export const dynamicParams = true;
 export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
 
-  const page = await getPageBySlug(slug);
+  const page = await loadPage(slug);
 
   // The footer is a Page row for the editor, not a route: it renders in the layout on every page.
   if (!page || page.type === "footer") return notFound();
