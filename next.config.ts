@@ -72,6 +72,9 @@ remotePatterns.push({
 });
 
 const nextConfig: NextConfig = {
+  experimental: {
+    agentUpgrade: "security",
+  },
   async redirects() {
     return legacyRedirects();
   },
