@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { SITE_URL } from "@/lib/seo";
 import type { ContactFormField } from "@/types/sections";
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -153,33 +154,88 @@ function serializeEmailContent(ctx: {
 }): { subject: string; html: string; to: string[]; replyTo?: string } {
   const { section, submission, photoUrls } = ctx;
 
-  const subject = "New contact form submission";
+  // Subject carries the sender's name so the owner can find the notification later in their mail
+  // client. Prefer the field labelled "Name"; fall back to the first text field. Header values must
+  // not contain newlines.
+  const nameField =
+    section.fields.find((f) => /^name$/i.test(f.label.trim())) ??
+    section.fields.find((f) => f.type === "text");
+  const rawName = nameField ? (submission.values[nameField.id] ?? "") : "";
+  const senderName = rawName.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const subject = senderName ? `Contact form - ${senderName}` : "Contact form";
 
-  const rows = section.fields
-    .map((f) => {
+  const fieldRows = section.fields
+    .map((f, i) => {
       const val = submission.values[f.id] ?? "";
-      return `<tr><td style="padding:4px 8px;font-weight:600;vertical-align:top">${escapeHtml(f.label)}</td><td style="padding:4px 8px">${escapeHtml(val)}</td></tr>`;
+      const isPhone = f.type === "tel" || /phone|mobile|cell/i.test(f.label);
+      const telDigits = val.replace(/[^\d+]/g, "");
+      const valueHtml =
+        isPhone && telDigits
+          ? `<a href="tel:${telDigits}" style="color:#4d7023;text-decoration:underline;">${escapeHtml(val)}</a>`
+          : escapeHtml(val).replace(/\r\n|\r|\n/g, "<br>");
+      return `<div style="padding:8px 0;${i < section.fields.length - 1 ? "border-bottom:1px solid #EAE4E2;" : ""}">
+<div style="font-size:12px;font-weight:600;color:#57686b;text-transform:uppercase;letter-spacing:.04em;">${escapeHtml(f.label)}</div>
+<div style="padding-top:2px;color:#304C50;">${valueHtml}</div>
+</div>`;
     })
     .join("");
 
-  const servicesHeading = (section.servicesHeading ?? "Services").replace(/:$/, "");
+  const servicesHeading = (section.servicesHeading ?? "Services Requested").replace(/:\s*$/, "").trim();
   const servicesBlock =
     submission.services.length > 0
-      ? `<p><strong>${escapeHtml(servicesHeading)}:</strong> ${submission.services.map(escapeHtml).join(", ")}</p>`
+      ? `<tr><td style="padding:6px 20px 12px;">
+<div style="background:#FAF4F1;border-left:3px solid #67952e;border-radius:6px;padding:12px 14px;">
+<div style="font-size:12px;font-weight:600;color:#57686b;text-transform:uppercase;letter-spacing:.04em;">${escapeHtml(servicesHeading)}</div>
+${submission.services
+  .map(
+    (s) =>
+      `<div style="padding-top:4px;color:#304C50;"><span style="color:#67952e;">&bull;</span> ${escapeHtml(s)}</div>`
+  )
+  .join("\n")}
+</div>
+</td></tr>`
       : "";
 
   const photosBlock =
     photoUrls.length > 0
-      ? `<div style="margin-top:16px"><strong>Attached photos:</strong><br>${photoUrls
-        .map((u) => `<img src="${escapeHtml(u)}" style="max-width:400px;max-height:300px;display:block;margin:8px 0" alt="">`)
-        .join("")}</div>`
+      ? `<tr><td style="padding:14px 20px 32px;">
+<div style="font-size:12px;font-weight:600;color:#57686b;text-transform:uppercase;letter-spacing:.04em;">Attached photos</div>
+${photoUrls
+  .map(
+    (u) =>
+      `<img src="${escapeHtml(u)}" alt="Photo attached to the enquiry" style="display:block;width:100%;max-width:400px;height:auto;margin:8px 0 0;border-radius:8px;">`
+  )
+  .join("")}
+</td></tr>`
       : "";
 
-  const html = `<!DOCTYPE html><html><body style="font-family:sans-serif;max-width:600px">
-<table>${rows}</table>
+  // Footer logo: 32px above and 20px below the divider, so the rule never crowds the photo or the mark.
+  const footerBlock = `<tr><td align="center" style="padding:20px 20px 24px;border-top:1px solid #EAE4E2;">
+<img src="${escapeHtml(`${SITE_URL}/logo-dark.png`)}" width="140" height="20" alt="Level Ground Landscape" style="display:block;width:140px;max-width:55%;height:auto;margin:0 auto;">
+</td></tr>`;
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light only">
+<title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background:#FAF4F1;-webkit-text-size-adjust:100%;text-size-adjust:100%;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FAF4F1;">
+<tr><td align="center" style="padding:16px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#ffffff;border-radius:10px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;color:#304C50;">
+<tr><td style="padding:22px 20px 6px;font-size:18px;font-weight:700;color:#304C50;">New contact form submission</td></tr>
+<tr><td style="padding:8px 20px 4px;">${fieldRows}</td></tr>
 ${servicesBlock}
 ${photosBlock}
-</body></html>`;
+${footerBlock}
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
 
   const to = ctx.recipients.map((r) => r.email);
 
