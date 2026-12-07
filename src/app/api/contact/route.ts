@@ -211,7 +211,7 @@ ${photoUrls
 
   // Footer logo: 32px above and 20px below the divider, so the rule never crowds the photo or the mark.
   const footerBlock = `<tr><td align="center" style="padding:20px 20px 24px;border-top:1px solid #EAE4E2;">
-<img src="${escapeHtml(`${SITE_URL}/logo-dark.png`)}" width="140" height="20" alt="Level Ground Landscape" style="display:block;width:140px;max-width:55%;height:auto;margin:0 auto;">
+<img src="${escapeHtml(`${SITE_URL}/logo-dark.png`)}" width="220" height="31" alt="Level Ground Landscape" style="display:block;width:220px;max-width:45%;height:auto;margin:0 auto;">
 </td></tr>`;
 
   const html = `<!DOCTYPE html>
